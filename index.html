@@ -49,6 +49,25 @@
   .notice.pop { animation: pop .5s ease-out; }
   @keyframes pop { from { transform: scale(1.4); opacity: 0; } to { transform: scale(1); opacity: 1; } }
   @media (prefers-reduced-motion: reduce) { .notice.pop { animation: none; } }
+  .log { margin-top: 28px; }
+  .log-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+  .log h2 { font-size: 1.05rem; margin: 0; }
+  .log-where { color: var(--muted); font-size: .8rem; }
+  .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 12px 0; }
+  .stat { background: var(--bg); border-radius: 12px; padding: 10px; text-align: center; }
+  .stat b { display: block; font-size: 1.25rem; font-variant-numeric: tabular-nums; }
+  .stat span { color: var(--muted); font-size: .78rem; }
+  .records { list-style: none; margin: 0; padding: 0; }
+  .records li { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+  .records .info { flex: 1; min-width: 0; }
+  .records .when { font-size: .82rem; color: var(--muted); }
+  .records .what { font-size: .98rem; font-variant-numeric: tabular-nums; }
+  .badge { font-size: .75rem; font-weight: 700; padding: 3px 8px; border-radius: 999px; white-space: nowrap; }
+  .badge.ok { color: var(--rest); border: 1px solid var(--rest); }
+  .badge.part { color: var(--ready); border: 1px solid var(--ready); }
+  .del { flex: 0 0 auto; padding: 6px 10px; font-size: .8rem; font-weight: 500; color: var(--muted); }
+  .del.confirm { color: var(--work); border-color: var(--work); }
+  .empty, .log-msg { color: var(--muted); font-size: .9rem; padding: 10px 0; }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -61,6 +80,18 @@
     <label><span>반복 횟수<small>(회)</small></span><input id="rounds" type="number" min="1" value="8"></label>
     <p class="summary" id="summary"></p>
     <div class="btns"><button class="primary" id="start">시작</button></div>
+
+    <div class="log">
+      <div class="log-head"><h2>운동 기록</h2><span class="log-where" id="logWhere">이 기기에 저장</span></div>
+      <div class="stats">
+        <div class="stat"><b id="statWeek">0</b><span>이번 주 운동</span></div>
+        <div class="stat"><b id="statWeekTime">0분</b><span>이번 주 시간</span></div>
+        <div class="stat"><b id="statAll">0</b><span>전체 기록</span></div>
+      </div>
+      <p class="log-msg" id="logMsg" hidden></p>
+      <ul class="records" id="records"></ul>
+      <p class="empty" id="empty">아직 기록이 없어요. 운동을 마치면 여기에 자동으로 저장돼요.</p>
+    </div>
   </section>
 
   <section id="run" class="timer" hidden>
@@ -134,7 +165,135 @@ function announce(text, say = text) {
   speak(say);
 }
 
+// ---- 운동 기록 ----
+// 로그인 상태로 링크를 열면 계정에 저장되고, 아니면 이 기기(브라우저)에 저장된다.
+const LOCAL_KEY = 'interval-records';
+const log = { col: null, records: [] };
+function loadLocal() {
+  try { const v = JSON.parse(localStorage.getItem(LOCAL_KEY) || '[]'); return Array.isArray(v) ? v : []; }
+  catch (e) { return []; }
+}
+function saveLocal(list) { try { localStorage.setItem(LOCAL_KEY, JSON.stringify(list)); } catch (e) {} }
+function logMsg(text) { const m = $('logMsg'); m.textContent = text || ''; m.hidden = !text; }
+
+const DAYS = ['일', '월', '화', '수', '목', '금', '토'];
+function whenText(t) {
+  const d = new Date(t);
+  const hh = String(d.getHours()).padStart(2, '0'), mm = String(d.getMinutes()).padStart(2, '0');
+  return `${d.getFullYear()}.${d.getMonth() + 1}.${d.getDate()} (${DAYS[d.getDay()]}) ${hh}:${mm}`;
+}
+function weekStart() {
+  const d = new Date(); d.setHours(0, 0, 0, 0);
+  d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); // 월요일 시작
+  return d.getTime();
+}
+function minutesText(sec) {
+  return sec < 60 ? `${sec}초` : `${Math.round(sec / 60)}분`;
+}
+
+function renderRecords() {
+  const list = log.records.slice().sort((a, b) => b.at - a.at);
+  const ws = weekStart();
+  const week = list.filter(r => r.at >= ws);
+  $('statWeek').textContent = `${week.length}회`;
+  $('statWeekTime').textContent = minutesText(week.reduce((n, r) => n + (r.workSec || 0), 0));
+  $('statAll').textContent = `${list.length}회`;
+  $('logWhere').textContent = log.col ? '내 계정에 저장' : '이 기기에 저장';
+  $('empty').hidden = list.length > 0;
+  const ul = $('records');
+  ul.replaceChildren();
+  for (const r of list.slice(0, 50)) {
+    const li = document.createElement('li');
+    const info = document.createElement('div'); info.className = 'info';
+    const when = document.createElement('div'); when.className = 'when'; when.textContent = whenText(r.at);
+    const what = document.createElement('div'); what.className = 'what';
+    what.textContent = `운동 ${r.work}초 · 휴식 ${r.rest}초 × ${r.rounds}회`;
+    info.append(when, what);
+    const badge = document.createElement('span');
+    badge.className = 'badge ' + (r.completed ? 'ok' : 'part');
+    badge.textContent = r.completed ? '완료' : `중단 ${r.done}/${r.rounds}`;
+    const del = document.createElement('button'); del.className = 'del'; del.textContent = '삭제';
+    del.setAttribute('aria-label', `${whenText(r.at)} 기록 삭제`);
+    del.addEventListener('click', () => {
+      if (!del.classList.contains('confirm')) {
+        del.classList.add('confirm'); del.textContent = '삭제할까요?';
+        setTimeout(() => { del.classList.remove('confirm'); del.textContent = '삭제'; }, 3000);
+        return;
+      }
+      deleteRecord(r.id);
+    });
+    li.append(info, badge, del);
+    ul.append(li);
+  }
+}
+
+async function saveRecord(completed) {
+  const s = runSettings;
+  const rec = {
+    at: startedAt, work: s.work, rest: s.rest, rounds: s.rounds,
+    done: doneRounds, completed, workSec: doneRounds * s.work,
+  };
+  if (log.col) {
+    try { await log.col.add(rec); logMsg(''); return; }
+    catch (e) { logMsg('계정에 저장하지 못해서 이 기기에 저장했어요.'); }
+  }
+  const list = loadLocal();
+  list.push({ id: 'l' + Date.now(), ...rec });
+  saveLocal(list);
+  if (!log.col) { log.records = list; renderRecords(); }
+}
+
+async function deleteRecord(id) {
+  const local = loadLocal();
+  if (local.some(r => r.id === id)) {
+    saveLocal(local.filter(r => r.id !== id));
+    log.records = log.records.filter(r => r.id !== id);
+    renderRecords();
+    return;
+  }
+  if (log.col) {
+    try { await log.col.doc(id).delete(); }
+    catch (e) { logMsg('기록을 삭제하지 못했어요. 잠시 후 다시 시도해 주세요.'); }
+  }
+}
+
+log.records = loadLocal();
+renderRecords();
+
+(async () => {
+  try {
+    if (!window.claude || !window.claude.use) return;
+    const [db, user] = await Promise.all([claude.use('db'), claude.use('user')]);
+    if (!db || !user) return;
+    const uid = await user.id();
+    if (!uid) return;
+    const col = db.collection('data/users/' + uid);
+    // 계정 저장을 쓰기 전에 이 기기에 남아 있던 기록을 계정으로 옮긴다.
+    const local = loadLocal();
+    for (const r of local) {
+      const { id, ...rec } = r;
+      await col.doc(id).set(rec);
+    }
+    saveLocal([]);
+    log.col = col;
+    logMsg('기록을 불러오는 중…');
+    const slow = setTimeout(() => logMsg('기록을 아직 불러오지 못했어요. 네트워크를 확인해 주세요.'), 10000);
+    col.orderBy('at', 'desc').limit(500).onSnapshot(snap => {
+      log.records = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+      if (!snap.metadata.fromCache) { clearTimeout(slow); logMsg(''); }
+      renderRecords();
+    }, () => {
+      clearTimeout(slow);
+      logMsg('기록을 불러오지 못했어요. 페이지를 다시 열어 주세요.');
+    });
+    renderRecords();
+  } catch (e) {
+    // 계정 저장을 쓸 수 없으면 이 기기 저장을 그대로 쓴다.
+  }
+})();
+
 // ---- 타이머 ----
+let doneRounds = 0, finished = false, startedAt = 0, runSettings = null;
 let phases = [], idx = 0, endAt = 0, remainingMs = 0, ticker = null, paused = false, lastSec = null;
 
 function buildPhases({ work, rest, rounds }) {
@@ -173,6 +332,7 @@ function render() {
     lastSec = sec;
   }
   if (left <= 0) {
+    if (p.type === 'work') doneRounds++;
     if (idx + 1 < phases.length) enterPhase(idx + 1);
     else finish();
   }
@@ -180,6 +340,8 @@ function render() {
 
 function finish() {
   clearInterval(ticker); ticker = null;
+  finished = true;
+  saveRecord(true);
   $('run').className = 'timer done';
   $('phase').textContent = '완료!';
   $('time').textContent = '🎉';
@@ -197,6 +359,7 @@ $('start').addEventListener('click', () => {
   beep(440, 0.01); // 모바일에서 오디오 잠금 해제
   speak(''); // 모바일에서 음성 안내 잠금 해제
   phases = buildPhases(s);
+  doneRounds = 0; finished = false; startedAt = Date.now(); runSettings = s;
   paused = false;
   $('pause').textContent = '일시정지'; $('pause').hidden = false;
   $('setup').hidden = true; $('run').hidden = false;
@@ -218,6 +381,7 @@ $('pause').addEventListener('click', () => {
 });
 
 $('stop').addEventListener('click', () => {
+  if (runSettings && !finished && doneRounds > 0) { finished = true; saveRecord(false); }
   clearInterval(ticker); ticker = null;
   try { speechSynthesis.cancel(); } catch (e) {}
   $('run').hidden = true; $('setup').hidden = false;
